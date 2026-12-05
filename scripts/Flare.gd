@@ -20,6 +20,7 @@ func configure_launch(shooter_id: int, start_position: Vector2, heading: float, 
 
 
 func _ready() -> void:
+	z_index = 3
 	add_to_group("Flares")
 	monitoring = false
 	monitorable = false

@@ -20,10 +20,16 @@ const FLARE_SCENE: PackedScene = preload("res://scenes/Flare.tscn")
 const LOCK_TIME: float = 1.2
 const LOCK_CONE_DOT: float = 0.819152
 const LOCK_RANGE: float = 520.0
+const WRAP_MARGIN: float = 24.0
+const TURN_ACCELERATION: float = 9.0
+const VELOCITY_RESPONSE: float = 7.0
+const MAX_BANK_ANGLE: float = 0.28
+const BANK_RESPONSE: float = 7.5
 
 @export var owner_peer_id: int = 1
 @export var call_sign: String = "PILOTO"
 
+var arena_size: Vector2 = Vector2(200000.0, 200000.0)
 var turn_speed: float:
 	get:
 		return _turn_speed
@@ -36,6 +42,12 @@ var missiles_remaining: int:
 var flares_remaining: int:
 	get:
 		return _flares_remaining
+var lock_progress: float:
+	get:
+		return _lock_progress
+var lock_state_name: String:
+	get:
+		return LockState.keys()[_lock_state]
 var locked_target_peer_id: int:
 	get:
 		return _locked_target_peer_id
@@ -60,7 +72,9 @@ var _lock_progress: float = 0.0
 var _locked_target_peer_id: int = 0
 var _lock_signal_clock: float = 0.0
 var _rwr_active: bool = false
-var _previous_turn_axis: float = 0.0
+var _previous_visual_rotation: float = 0.0
+var _smoothed_bank_angle: float = 0.0
+var _angular_velocity: float = 0.0
 var _local_launch_clock: float = 0.0
 var _previous_tab_pressed: bool = false
 var _sprite: Sprite2D
@@ -78,10 +92,12 @@ func _ready() -> void:
 	add_to_group("aircraft")
 	collision_layer = 1
 	collision_mask = 0
+	z_index = 1
 	_build_collision_shape()
 	_build_sprite()
 	_add_synchronizer()
 	velocity = Vector2.UP.rotated(rotation) * _max_speed * 0.62
+	_previous_visual_rotation = rotation
 	_emit_ammunition()
 	weapon_changed.emit("IR MISSILE")
 	lock_progress_changed.emit(0.0, "IDLE")
@@ -96,7 +112,7 @@ func _physics_process(delta: float) -> void:
 		_update_flight(delta)
 		_update_lock_on(delta)
 		_update_combat_input()
-		_wrap_to_screen()
+		_wrap_to_arena()
 	_update_bank_visual(delta)
 	_update_rwr_state()
 
@@ -105,15 +121,18 @@ func _update_flight(delta: float) -> void:
 	var turn_right: bool = Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)
 	var turn_left: bool = Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT)
 	var turn_axis: float = (1.0 if turn_right else 0.0) - (1.0 if turn_left else 0.0)
-	rotation = wrapf(rotation + turn_axis * _turn_speed * delta, -PI, PI)
+	var target_angular_velocity: float = turn_axis * _turn_speed
+	_angular_velocity = move_toward(_angular_velocity, target_angular_velocity, TURN_ACCELERATION * delta)
+	rotation = wrapf(rotation + _angular_velocity * delta, -PI, PI)
 	var throttle_up: bool = Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP)
 	var throttle_down: bool = Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)
 	var throttle: float = (1.0 if throttle_up else 0.0) - (1.0 if throttle_down else 0.0)
 	var current_speed: float = velocity.length()
 	current_speed = clampf(current_speed + throttle * _acceleration * delta, _max_speed * 0.35, _max_speed)
-	velocity = Vector2.UP.rotated(rotation) * current_speed
+	var target_velocity: Vector2 = Vector2.UP.rotated(rotation) * current_speed
+	var smoothed_velocity: Vector2 = velocity.lerp(target_velocity, 1.0 - exp(-VELOCITY_RESPONSE * delta))
+	velocity = smoothed_velocity.normalized() * current_speed if smoothed_velocity.length_squared() > 0.001 else target_velocity
 	global_position += velocity * delta
-	_previous_turn_axis = turn_axis
 
 
 func _update_lock_on(delta: float) -> void:
@@ -232,30 +251,30 @@ func _find_opponent() -> AirplaneBase:
 	return null
 
 
-func _wrap_to_screen() -> void:
-	var viewport_size: Vector2 = get_viewport_rect().size
-	if global_position.x < -24.0:
-		global_position.x = viewport_size.x + 24.0
-	elif global_position.x > viewport_size.x + 24.0:
-		global_position.x = -24.0
-	if global_position.y < -24.0:
-		global_position.y = viewport_size.y + 24.0
-	elif global_position.y > viewport_size.y + 24.0:
-		global_position.y = -24.0
+func _wrap_to_arena() -> void:
+	if global_position.x < -WRAP_MARGIN:
+		global_position.x = arena_size.x + WRAP_MARGIN
+	elif global_position.x > arena_size.x + WRAP_MARGIN:
+		global_position.x = -WRAP_MARGIN
+	if global_position.y < -WRAP_MARGIN:
+		global_position.y = arena_size.y + WRAP_MARGIN
+	elif global_position.y > arena_size.y + WRAP_MARGIN:
+		global_position.y = -WRAP_MARGIN
 
 
 func _update_bank_visual(delta: float) -> void:
 	if _sprite == null:
 		return
-	var target_scale_x: float = 1.0 - absf(_previous_turn_axis) * 0.2
-	_sprite.scale.x = lerpf(_sprite.scale.x, target_scale_x, minf(1.0, delta * 8.0))
-	var atlas: AtlasTexture = _sprite.texture as AtlasTexture
-	if atlas == null:
-		return
-	var column: int = 0
-	if absf(_previous_turn_axis) > 0.0:
-		column = 2 if _previous_turn_axis > 0.0 else 3
-	atlas.region = Rect2(column * 270.0 + 5.0, 365.0, 260.0, 350.0)
+	var angular_velocity: float = wrapf(rotation - _previous_visual_rotation, -PI, PI) / maxf(delta, 0.0001)
+	_previous_visual_rotation = rotation
+	var target_bank: float = clampf(angular_velocity / _turn_speed, -1.0, 1.0) * MAX_BANK_ANGLE
+	_smoothed_bank_angle = lerp_angle(
+		_smoothed_bank_angle,
+		target_bank,
+		1.0 - exp(-BANK_RESPONSE * delta)
+	)
+	_sprite.rotation = _smoothed_bank_angle
+	_sprite.scale.x = lerpf(1.0, 0.88, absf(_smoothed_bank_angle) / MAX_BANK_ANGLE)
 
 
 func _build_sprite() -> void:
@@ -268,6 +287,7 @@ func _build_sprite() -> void:
 	atlas.atlas = load(_sprite_path) as Texture2D
 	atlas.region = Rect2(5.0, 365.0, 260.0, 350.0)
 	_sprite.texture = atlas
+	_sprite.visible = not is_multiplayer_authority()
 	var transparency_shader: Shader = Shader.new()
 	transparency_shader.code = "shader_type canvas_item;\nvoid fragment() {\n\tvec4 texel = texture(TEXTURE, UV);\n\tif (texel.r < 0.035 && texel.g < 0.035 && texel.b < 0.035) {\n\t\tdiscard;\n\t}\n\tCOLOR = texel;\n}\n"
 	var material: ShaderMaterial = ShaderMaterial.new()
@@ -301,7 +321,6 @@ func _add_synchronizer() -> void:
 		".:_lock_progress",
 		".:_lock_state",
 		".:_locked_target_peer_id",
-		".:_previous_turn_axis",
 		".:_is_destroyed"
 	]:
 		config.add_property(NodePath(property_path))

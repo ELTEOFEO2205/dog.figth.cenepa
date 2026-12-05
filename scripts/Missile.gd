@@ -40,6 +40,7 @@ func configure_launch(shooter_id: int, target_id: int, start_position: Vector2, 
 
 
 func _ready() -> void:
+	z_index = 3
 	collision_layer = 0
 	collision_mask = 1
 	monitoring = true

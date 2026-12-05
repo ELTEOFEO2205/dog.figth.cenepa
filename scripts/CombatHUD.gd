@@ -10,20 +10,14 @@ var _clock_label: Label
 var _message_label: Label
 var _bound_aircraft: AirplaneBase
 var _rwr_active: bool = false
+var _lock_progress: float = 0.0
+var _lock_state: String = "IDLE"
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	z_index = 100
-	var cockpit_reference: TextureRect = TextureRect.new()
-	cockpit_reference.texture = load("res://hud.jpeg") as Texture2D
-	cockpit_reference.position = Vector2(518.0, 266.0)
-	cockpit_reference.size = Vector2(110.0, 74.0)
-	cockpit_reference.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	cockpit_reference.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	cockpit_reference.modulate = Color(0.35, 0.9, 0.65, 0.16)
-	add_child(cockpit_reference)
+	_build_cockpit_frame()
 	_pilot_label = _make_label("", Vector2(12.0, 8.0), 11, Color("#bdebd0"))
 	_lock_label = _make_label("LOCK: SEARCHING", Vector2(12.0, 29.0), 10, Color("#91d8b6"))
 	_ammo_label = _make_label("IR 4  /  FLARE 2", Vector2(12.0, 48.0), 10, Color("#c8dfb5"))
@@ -55,6 +49,7 @@ func bind_aircraft(aircraft: AirplaneBase) -> void:
 		return
 	_pilot_label.text = "%s  /  %s" % [_bound_aircraft.call_sign, "MIRAGE" if _bound_aircraft.airframe_id == 0 else "SUKHOI"]
 	_on_ammunition_changed(_bound_aircraft.missiles_remaining, _bound_aircraft.flares_remaining)
+	_on_lock_progress_changed(_bound_aircraft.lock_progress, _bound_aircraft.lock_state_name)
 	_bound_aircraft.ammunition_changed.connect(_on_ammunition_changed)
 	_bound_aircraft.weapon_changed.connect(_on_weapon_changed)
 	_bound_aircraft.lock_progress_changed.connect(_on_lock_progress_changed)
@@ -88,6 +83,47 @@ func _make_label(text: String, at: Vector2, font_size: int, color: Color) -> Lab
 	return label
 
 
+func _build_cockpit_frame() -> void:
+	var cockpit_texture: Texture2D = load("res://hud.jpeg") as Texture2D
+	if cockpit_texture == null:
+		push_error("No se pudo cargar hud.jpeg para el marco de cabina.")
+		return
+
+	var cockpit_shader: Shader = Shader.new()
+	cockpit_shader.code = """
+shader_type canvas_item;
+
+void fragment() {
+	vec4 texel = texture(TEXTURE, UV);
+	vec2 window_position = vec2((UV.x - 0.5) / 0.36, (UV.y - 0.27) / 0.15);
+	bool sky = texel.b > 0.42
+		&& texel.g > 0.28
+		&& texel.b - texel.r > 0.08
+		&& texel.g - texel.r > 0.035;
+	bool cockpit_glass = dot(window_position, window_position) < 1.0;
+	if (sky || cockpit_glass) {
+		discard;
+	}
+	COLOR = texel;
+}
+"""
+	var frame_material: ShaderMaterial = ShaderMaterial.new()
+	frame_material.shader = cockpit_shader
+
+	var frame: TextureRect = TextureRect.new()
+	frame.name = "CockpitFrame"
+	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	frame.texture = cockpit_texture
+	frame.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	frame.stretch_mode = TextureRect.STRETCH_SCALE
+	frame.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	frame.material = frame_material
+	frame.z_index = -1
+	frame.show_behind_parent = true
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(frame)
+
+
 func _on_ammunition_changed(missiles: int, flares: int) -> void:
 	_ammo_label.text = "IR %d  /  FLARE %d" % [missiles, flares]
 
@@ -97,6 +133,8 @@ func _on_weapon_changed(weapon_name: String) -> void:
 
 
 func _on_lock_progress_changed(progress: float, state_name: String) -> void:
+	_lock_progress = clampf(progress, 0.0, 1.0)
+	_lock_state = state_name
 	var percent: int = roundi(progress * 100.0)
 	_lock_label.text = "LOCK: %s  %02d%%" % [state_name, percent]
 	_lock_label.add_theme_color_override("font_color", Color("#ffdc7b") if state_name == "LOCKED" else Color("#91d8b6"))
@@ -110,7 +148,7 @@ func _on_rwr_alert_changed(active: bool) -> void:
 
 
 func _draw() -> void:
-	var green: Color = Color(0.27, 0.86, 0.62, 0.74)
+	var green: Color = Color("#ff655b") if _rwr_active else Color("#f6d77c") if _lock_state == "LOCKED" else Color(0.27, 0.86, 0.62, 0.88)
 	var dim_green: Color = Color(0.27, 0.86, 0.62, 0.25)
 	draw_rect(Rect2(7.0, 5.0, 174.0, 85.0), Color(0.005, 0.018, 0.02, 0.72), true)
 	draw_rect(Rect2(7.0, 5.0, 174.0, 85.0), dim_green, false, 1.0)
@@ -125,6 +163,20 @@ func _draw() -> void:
 	draw_circle(radar_center, 2.0, green)
 	if _rwr_active:
 		draw_rect(Rect2(458.0, 28.0, 174.0, 29.0), Color(0.82, 0.05, 0.05, 0.22), true)
-	draw_line(Vector2(303.0, 166.0), Vector2(337.0, 166.0), green, 1.0)
-	draw_line(Vector2(320.0, 149.0), Vector2(320.0, 183.0), green, 1.0)
-	draw_arc(Vector2(320.0, 166.0), 18.0, 0.0, TAU, 32, dim_green, 1.0)
+	var reticle_center: Vector2 = Vector2(320.0, 98.0)
+	var reticle_radius: float = lerpf(26.0, 17.0, _lock_progress)
+	draw_line(reticle_center + Vector2(-24.0, 0.0), reticle_center + Vector2(-6.0, 0.0), green, 1.0)
+	draw_line(reticle_center + Vector2(6.0, 0.0), reticle_center + Vector2(24.0, 0.0), green, 1.0)
+	draw_line(reticle_center + Vector2(0.0, -24.0), reticle_center + Vector2(0.0, -6.0), green, 1.0)
+	draw_line(reticle_center + Vector2(0.0, 6.0), reticle_center + Vector2(0.0, 24.0), green, 1.0)
+	draw_arc(reticle_center, reticle_radius, 0.0, TAU, 32, dim_green, 1.0)
+	if _lock_progress > 0.0:
+		draw_arc(
+			reticle_center,
+			reticle_radius,
+			-PI * 0.5,
+			-PI * 0.5 + TAU * _lock_progress,
+			32,
+			green,
+			2.0
+		)
