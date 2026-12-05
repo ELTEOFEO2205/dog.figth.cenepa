@@ -127,7 +127,7 @@ func _on_match_phase_changed(phase: int) -> void:
 		_round_timer.stop()
 		_tick_timer.stop()
 	elif phase == NetworkManager.MatchPhase.LOBBY and get_tree().current_scene == self:
-		get_tree().change_scene_to_file("res://scenes/BriefingScreen.tscn")
+		get_tree().change_scene_to_file("res://scenes/LANLobby.tscn")
 
 
 func _on_round_timeout() -> void:
@@ -161,7 +161,7 @@ func _on_aircraft_destroyed(_peer_id: int) -> void:
 
 func _show_return_button() -> void:
 	var button: Button = Button.new()
-	button.text = "VOLVER AL BRIEFING"
+	button.text = "VOLVER AL MENU LAN"
 	button.position = Vector2(226.0, 212.0)
 	button.size = Vector2(188.0, 32.0)
 	button.add_theme_font_size_override("font_size", 11)

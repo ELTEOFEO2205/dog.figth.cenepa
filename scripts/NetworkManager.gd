@@ -18,8 +18,9 @@ enum ProjectileKind {
 	FLARE
 }
 
-const PORT: int = 27015
-const MAX_CLIENTS: int = 1
+const PORT: int = 8910
+const MAX_CLIENTS: int = 2
+const BRIEFING_SCENE: String = "res://scenes/BriefingScreen.tscn"
 const PHASE_LOBBY: int = MatchPhase.LOBBY
 const PHASE_BRIEFING: int = MatchPhase.BRIEFING
 const PHASE_COUNTDOWN: int = MatchPhase.COUNTDOWN
@@ -30,6 +31,7 @@ var match_phase: int = MatchPhase.LOBBY
 var _peer: ENetMultiplayerPeer
 var _round_ammunition: Dictionary = {}
 var _last_launch_msec: Dictionary = {}
+var _room_transition_started: bool = false
 
 
 func _ready() -> void:
@@ -40,7 +42,7 @@ func _ready() -> void:
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
 
 
-func host_game() -> Error:
+func create_room() -> Error:
 	if _peer != null:
 		disconnect_from_game()
 	_peer = ENetMultiplayerPeer.new()
@@ -50,11 +52,12 @@ func host_game() -> Error:
 		network_status_changed.emit("No se pudo abrir el puerto UDP %d (%s)." % [PORT, error_string(result)])
 		return result
 	multiplayer.multiplayer_peer = _peer
-	network_status_changed.emit("Sala creada. Esperando al segundo piloto en el puerto %d." % PORT)
+	_room_transition_started = false
+	network_status_changed.emit("Sala creada. Esperando rival en LAN... Puerto %d." % PORT)
 	return OK
 
 
-func join_game(address: String) -> Error:
+func join_room(address: String) -> Error:
 	var host: String = address.strip_edges()
 	if host.is_empty():
 		network_status_changed.emit("Escribe la dirección IP del anfitrión.")
@@ -72,6 +75,14 @@ func join_game(address: String) -> Error:
 	return OK
 
 
+func host_game() -> Error:
+	return create_room()
+
+
+func join_game(address: String) -> Error:
+	return join_room(address)
+
+
 func disconnect_from_game() -> void:
 	if _peer != null:
 		_peer.close()
@@ -79,6 +90,7 @@ func disconnect_from_game() -> void:
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	_round_ammunition.clear()
 	_last_launch_msec.clear()
+	_room_transition_started = false
 	_set_phase_local(MatchPhase.LOBBY)
 	network_status_changed.emit("Desconectado.")
 
@@ -223,8 +235,39 @@ func _find_aircraft(peer_id: int) -> AirplaneBase:
 
 
 func _on_peer_connected(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if multiplayer.get_peers().size() > 1:
+		multiplayer.multiplayer_peer.disconnect_peer(peer_id, true)
+		network_status_changed.emit("Sala llena: solo se permite una partida 1v1.")
+		return
+	network_status_changed.emit("Piloto %d conectado. Preparando briefing..." % peer_id)
+	if match_phase == MatchPhase.LOBBY and multiplayer.get_peers().size() == 1 and not _room_transition_started:
+		call_deferred("_begin_room_transition")
+
+
+func _begin_room_transition() -> void:
+	if not multiplayer.is_server() or match_phase != MatchPhase.LOBBY:
+		return
+	if multiplayer.get_peers().size() != 1 or _room_transition_started:
+		return
+	_room_transition_started = true
+	_load_briefing.rpc()
+
+
+@rpc("authority", "call_local", "reliable")
+func _load_briefing() -> void:
+	if match_phase != MatchPhase.LOBBY:
+		return
+	_set_phase_local(MatchPhase.BRIEFING)
+	var result: Error = get_tree().change_scene_to_file(BRIEFING_SCENE)
+	if result != OK:
+		_room_transition_started = false
+		network_status_changed.emit("No se pudo cargar el briefing (%s)." % error_string(result))
+		push_error("No se pudo cambiar a BriefingScreen.tscn: %s" % error_string(result))
+		return
 	if multiplayer.is_server():
-		network_status_changed.emit("Piloto %d conectado. Briefing listo." % peer_id)
+		_advance_to_countdown()
 
 
 func _on_peer_disconnected(peer_id: int) -> void:
@@ -233,6 +276,9 @@ func _on_peer_disconnected(peer_id: int) -> void:
 		var peers: Array[int] = get_match_peer_ids()
 		var winner: int = peers[0] if not peers.is_empty() else 0
 		_finish_match.rpc(winner, peer_id)
+	elif multiplayer.is_server():
+		_room_transition_started = false
+		_set_phase_local(MatchPhase.LOBBY)
 
 
 func _on_connected_to_server() -> void:
@@ -240,10 +286,18 @@ func _on_connected_to_server() -> void:
 
 
 func _on_connection_failed() -> void:
+	if _peer != null:
+		_peer.close()
+		_peer = null
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	network_status_changed.emit("Conexión fallida. Comprueba la IP y el firewall LAN.")
 
 
 func _on_server_disconnected() -> void:
+	if _peer != null:
+		_peer.close()
+		_peer = null
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	network_status_changed.emit("El anfitrión cerró la partida.")
 	_set_phase_local(MatchPhase.LOBBY)
 
@@ -252,6 +306,8 @@ func _set_phase_local(phase: int) -> void:
 	if match_phase == phase:
 		return
 	match_phase = phase
+	if phase == MatchPhase.LOBBY:
+		_room_transition_started = false
 	match_phase_changed.emit(phase)
 
 
