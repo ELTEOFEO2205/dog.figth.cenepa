@@ -9,6 +9,9 @@ var _address_input: LineEdit
 var _port_input: LineEdit
 var _room_list: ItemList
 var _empty_list_label: Label
+var _host_address_is_manual: bool = false
+var _game_port_is_manual: bool = false
+var _updating_room_fields: bool = false
 
 
 func _ready() -> void:
@@ -90,14 +93,15 @@ func _build_interface() -> void:
 	_host_button.pressed.connect(_on_create_room_pressed)
 	add_child(_host_button)
 
-	add_child(_make_label("IP DEL HOST", Vector2(36.0, 247.0), 9, Color("#91b4a4")))
+	add_child(_make_label("IP DEL HOST / AUTO LAN", Vector2(36.0, 247.0), 9, Color("#91b4a4")))
 	_address_input = LineEdit.new()
 	_address_input.position = Vector2(36.0, 263.0)
 	_address_input.size = Vector2(155.0, 27.0)
-	_address_input.text = "127.0.0.1"
-	_address_input.placeholder_text = "192.168.x.x"
+	_address_input.placeholder_text = "Buscando host en LAN..."
 	_address_input.add_theme_font_size_override("font_size", 11)
+	_address_input.text_changed.connect(_on_host_address_changed)
 	add_child(_address_input)
+	_port_input.text_changed.connect(_on_game_port_changed)
 
 	_join_button = _make_button("UNIRSE A SALA", Vector2(201.0, 261.0), Vector2(132.0, 30.0))
 	_join_button.pressed.connect(_on_join_room_pressed)
@@ -152,8 +156,12 @@ func _on_room_selected(index: int) -> void:
 	if not metadata is Dictionary:
 		return
 	var room: Dictionary = metadata
-	_address_input.text = str(room.get("ip", ""))
-	_port_input.text = str(room.get("port", NetworkManager.PORT))
+	_set_room_fields(
+		str(room.get("ip", "")),
+		int(room.get("port", NetworkManager.PORT))
+	)
+	_host_address_is_manual = true
+	_game_port_is_manual = true
 
 
 func _on_room_activated(index: int) -> void:
@@ -175,6 +183,37 @@ func _on_rooms_updated(rooms: Array[Dictionary]) -> void:
 	_empty_list_label.visible = rooms.is_empty()
 	if rooms.is_empty():
 		_empty_list_label.text = "Buscando salas..."
+		if not _host_address_is_manual or not _game_port_is_manual:
+			_set_room_fields(
+				"" if not _host_address_is_manual else _address_input.text,
+				NetworkManager.PORT if not _game_port_is_manual else _read_port()
+			)
+	elif not _host_address_is_manual or not _game_port_is_manual:
+		var detected_room: Dictionary = rooms[0]
+		_set_room_fields(
+			str(detected_room.get("ip", "")) if not _host_address_is_manual else _address_input.text,
+			int(detected_room.get("port", NetworkManager.PORT)) if not _game_port_is_manual else _read_port()
+		)
+
+
+func _set_room_fields(address: String, port: int) -> void:
+	_updating_room_fields = true
+	_address_input.text = address
+	_port_input.text = str(port)
+	_updating_room_fields = false
+
+
+func _on_host_address_changed(address: String) -> void:
+	if _updating_room_fields:
+		return
+	_host_address_is_manual = not address.strip_edges().is_empty()
+	_game_port_is_manual = _host_address_is_manual
+
+
+func _on_game_port_changed(port: String) -> void:
+	if _updating_room_fields:
+		return
+	_game_port_is_manual = port.strip_edges() != str(NetworkManager.PORT)
 
 
 func _on_network_status_changed(message: String) -> void:
