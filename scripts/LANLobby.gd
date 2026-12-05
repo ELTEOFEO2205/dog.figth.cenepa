@@ -21,6 +21,7 @@ func _build_interface() -> void:
 
 	var background: ColorRect = ColorRect.new()
 	background.color = Color("#07131a")
+	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(background)
 
@@ -31,12 +32,14 @@ func _build_interface() -> void:
 	briefing_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	briefing_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	briefing_art.modulate = Color(1.0, 1.0, 1.0, 0.28)
+	briefing_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(briefing_art)
 
 	var panel: ColorRect = ColorRect.new()
 	panel.position = Vector2(18.0, 18.0)
 	panel.size = Vector2(604.0, 324.0)
 	panel.color = Color(0.012, 0.035, 0.045, 0.88)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(panel)
 
 	var title: Label = _make_label("CENEPA DOGFIGHT", Vector2(34.0, 28.0), 28, Color("#c8f2d2"))
@@ -100,6 +103,7 @@ func _make_label(text: String, at: Vector2, font_size: int, color: Color) -> Lab
 	var label: Label = Label.new()
 	label.text = text
 	label.position = at
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.add_theme_font_size_override("font_size", font_size)
 	label.add_theme_color_override("font_color", color)
 	return label
@@ -135,16 +139,11 @@ func _on_match_phase_changed(phase: int) -> void:
 
 
 func _sync_controls() -> void:
-	var peer: MultiplayerPeer = multiplayer.multiplayer_peer
-	var status: int = peer.get_connection_status()
-	var has_active_session: bool = (
-		multiplayer.has_multiplayer_peer()
-		and status != MultiplayerPeer.CONNECTION_DISCONNECTED
-	)
+	var has_active_session: bool = NetworkManager.has_active_session()
 	_host_button.disabled = has_active_session
 	_join_button.disabled = has_active_session
 	_leave_button.disabled = not has_active_session
 	_address_input.editable = not has_active_session
 
-	if has_active_session and multiplayer.is_server() and multiplayer.get_peers().is_empty():
+	if NetworkManager.is_waiting_for_opponent():
 		_status_label.text = "Esperando rival en LAN... Puerto %d." % NetworkManager.PORT

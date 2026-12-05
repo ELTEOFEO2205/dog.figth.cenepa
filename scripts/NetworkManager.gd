@@ -83,6 +83,19 @@ func join_game(address: String) -> Error:
 	return join_room(address)
 
 
+func has_active_session() -> bool:
+	return _peer != null
+
+
+func is_waiting_for_opponent() -> bool:
+	return (
+		_peer != null
+		and multiplayer.is_server()
+		and multiplayer.get_peers().is_empty()
+		and match_phase == MatchPhase.LOBBY
+	)
+
+
 func disconnect_from_game() -> void:
 	if _peer != null:
 		_peer.close()
